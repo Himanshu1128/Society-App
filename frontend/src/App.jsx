@@ -24,7 +24,7 @@ import {
   FileText,
 } from "lucide-react";
 
-const API_URL = "http://localhost:5000/apiAPI_URL";
+const API_URL = "https://society-app-mv1b.onrender.com";
 const ITEMS_PER_PAGE = 20;
 
 // Static SVG Logo Component for Dwarkesh Grand
