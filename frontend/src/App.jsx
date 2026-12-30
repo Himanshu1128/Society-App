@@ -25,7 +25,6 @@ import {
   RefreshCw,
 } from "lucide-react";
 
-// Local test ke liye localhost; Vercel push se pehle Render URL wapas set karein
 const API_URL = "https://society-app-mv1b.onrender.com/api";
 const ITEMS_PER_PAGE = 20;
 const COMPLAINT_MAX_CHARS = 200;
@@ -190,6 +189,8 @@ export default function App() {
     return sessionStorage.getItem("society_activeTab") || "houses";
   });
   const [menuOpen, setMenuOpen] = useState(false);
+  const drawerOpenedAtRef = useRef(0);
+  const drawerOpenScrollYRef = useRef(0);
   const [toast, setToast] = useState(null);
 
   const [items, setItems] = useState([]);
@@ -241,6 +242,17 @@ export default function App() {
     setTimeout(() => setToast(null), 3000);
   };
 
+  const toggleMobileDrawer = () => {
+    setMenuOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        drawerOpenedAtRef.current = Date.now();
+        drawerOpenScrollYRef.current = window.scrollY;
+      }
+      return next;
+    });
+  };
+
   const syncTextareaHeight = (el, minPx = 44) => {
     if (!el) return;
     el.style.height = "0px";
@@ -257,10 +269,14 @@ export default function App() {
     }
   }, [resolving, feedback]);
 
+  // Mobile drawer auto-close ONLY on real user scroll after open grace period
   useEffect(() => {
     if (!menuOpen) return;
     const handleScroll = () => {
-      if (window.innerWidth < 768) {
+      if (window.innerWidth >= 768) return;
+      const elapsed = Date.now() - drawerOpenedAtRef.current;
+      const deltaY = Math.abs(window.scrollY - drawerOpenScrollYRef.current);
+      if (elapsed > 350 && deltaY > 24) {
         setMenuOpen(false);
       }
     };
@@ -286,10 +302,13 @@ export default function App() {
 
   useEffect(() => {
     if (user?.role === "owner" && Array.isArray(user.familyMembers)) {
-      setMyFamily(user.familyMembers);
+      const nextJson = JSON.stringify(user.familyMembers);
+      setMyFamily((prev) =>
+        JSON.stringify(prev) === nextJson ? prev : user.familyMembers,
+      );
     }
     if (user?.role === "owner" && user?.phone) {
-      setEditPhone(user.phone);
+      setEditPhone((prev) => (prev === user.phone ? prev : user.phone));
     }
   }, [user]);
 
@@ -455,7 +474,7 @@ export default function App() {
       if (latest) {
         setUser((prev) => {
           if (!prev || prev.role !== "owner") return prev;
-          return {
+          const next = {
             ...prev,
             phone: latest.ownerPhone || prev.phone,
             occupancyStatus: latest.occupancyStatus ?? prev.occupancyStatus,
@@ -465,6 +484,7 @@ export default function App() {
               ? latest.familyMembers
               : prev.familyMembers,
           };
+          return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
         });
       }
     } catch {
@@ -474,13 +494,24 @@ export default function App() {
 
   const fetchComplaints = async (unitNumber = "", silent = false) => {
     if (!silent) setLoading(true);
+    const savedScrollY = silent ? window.scrollY : null;
     try {
       const url = unitNumber
         ? `${API_URL}/complaints?unitNumber=${encodeURIComponent(unitNumber)}`
         : `${API_URL}/complaints`;
       const res = await fetch(url);
       const data = await res.json();
-      setComplaints(Array.isArray(data) ? data : []);
+      const nextList = Array.isArray(data) ? data : [];
+
+      setComplaints((prev) =>
+        JSON.stringify(prev) === JSON.stringify(nextList) ? prev : nextList,
+      );
+
+      if (silent && savedScrollY !== null) {
+        requestAnimationFrame(() => {
+          window.scrollTo({ top: savedScrollY, behavior: "instant" });
+        });
+      }
     } catch {
       if (!silent) {
         setComplaints([]);
@@ -508,6 +539,7 @@ export default function App() {
     }
   };
 
+  // Auto-refresh: Admin = 45 sec, Owner = 20 sec
   useEffect(() => {
     if (!user) return;
     if (user.role === "admin") {
@@ -1129,7 +1161,7 @@ export default function App() {
               <Moon size={18} />
             )}
           </button>
-          <button onClick={() => setMenuOpen(!menuOpen)}>
+          <button onClick={toggleMobileDrawer} aria-label="Toggle Menu">
             {menuOpen ? <X size={24} /> : <Menu size={24} />}
           </button>
         </div>
@@ -1138,9 +1170,13 @@ export default function App() {
       {/* Fixed Sidebar */}
       <aside
         className={`${
-          menuOpen ? "block" : "hidden"
-        } md:flex md:flex-col justify-between w-full md:w-72 md:sticky md:top-0 md:h-screen md:overflow-y-auto text-white p-4 shrink-0 transition-colors ${
-          darkMode ? "bg-slate-900 border-r border-slate-800" : "bg-emerald-800"
+          menuOpen
+            ? "flex flex-col fixed inset-x-0 top-[68px] h-fit max-h-[80vh] z-30 overflow-y-auto shadow-2xl rounded-b-2xl"
+            : "hidden"
+        } md:flex md:flex-col md:static md:inset-auto md:top-0 md:h-screen md:max-h-none md:rounded-none md:shadow-none md:overflow-y-auto justify-between w-full md:w-72 md:sticky text-white p-4 shrink-0 transition-colors ${
+          darkMode
+            ? "bg-slate-900 border-b md:border-b-0 md:border-r border-slate-800"
+            : "bg-emerald-800"
         }`}
       >
         <div>
@@ -2833,7 +2869,11 @@ export default function App() {
                 setFeedbackLimitNotice(raw.length > FEEDBACK_MAX_CHARS);
               }}
               placeholder="Kaam kaisa hua? (max 50 chars)"
-              style={{ overflow: "hidden", resize: "none", minHeight: "84px" }}
+              style={{
+                overflow: "hidden",
+                resize: "none",
+                minHeight: "84px",
+              }}
               className={`w-full border rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:ring-2 ${inputCls}`}
             />
             <div className="flex items-center justify-between gap-2 mt-1 mb-3">
