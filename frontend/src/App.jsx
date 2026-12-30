@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Clubhouse from "./Club-House.jsx";
+import SocietyMaintenance from "./SocietyMaintenance.jsx";
 import {
   Home,
   Building2,
@@ -2462,11 +2463,10 @@ export default function App() {
 
         {/* ===== OWNER: SOCIETY MAINTENANCE ===== */}
         {user.role === "owner" && activeTab === "society-maintenance" && (
-          <Clubhouse
+          <SocietyMaintenance
             user={user}
             darkMode={darkMode}
             showToast={showToast}
-            initialTab="maintenance"
           />
         )}
 
