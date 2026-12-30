@@ -5,7 +5,7 @@ require("dotenv").config();
 
 const app = express();
 app.use(cors());
-// Base64 image/PDF upload ke liye limit badhayi gayi hai
+// Base64 ID/PDF upload ke liye limit badhayi gayi hai
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 
@@ -44,6 +44,7 @@ const getLocalDateKey = (date = new Date()) => {
 
 // ================= SORTING HELPERS =================
 
+// Flats sort: G-9, F-9, S-9, T-9 -> G-10, F-10, S-10, T-10
 const FLOOR_ORDER = { G: 1, F: 2, S: 3, T: 4 };
 
 const sortFlats = (list) => {
@@ -73,6 +74,7 @@ const sortFlats = (list) => {
   });
 };
 
+// Houses sort: 1, 2, 3, ..., 112, 112A, 114...
 const sortHouses = (list) => {
   return list.sort((a, b) => {
     const strA = String(a.houseNumber || "").trim().toUpperCase();
@@ -110,10 +112,16 @@ app.post("/api/login", async (req, res) => {
       return res.status(401).json({ error: "Invalid OTP. Use 1234." });
     }
 
+    // Admin login
     if (role === "admin" && phone === "9999999999") {
-      return res.json({ role: "admin", name: "Admin", phone });
+      return res.json({
+        role: "admin",
+        name: "Admin",
+        phone,
+      });
     }
 
+    // Dummy Flat Owner login (G-12A)
     if (role === "owner" && phone === "8888888888") {
       const flat = await db.collection("flats").findOne({ flatNumber: "G-12A" });
       return res.json({
@@ -128,6 +136,7 @@ app.post("/api/login", async (req, res) => {
       });
     }
 
+    // Dummy House Owner login (Unit 46)
     if (role === "owner" && phone === "7777777777") {
       const house = await db.collection("houses").findOne({ houseNumber: "46" });
       return res.json({
@@ -144,6 +153,7 @@ app.post("/api/login", async (req, res) => {
       });
     }
 
+    // Real Owner login by registered phone number
     const house = await db.collection("houses").findOne({ ownerPhone: phone });
     if (house) {
       return res.json({
@@ -348,6 +358,7 @@ app.get("/api/clubhouse/logs", async (req, res) => {
   }
 });
 
+// Add person entry(ies) under unitNumber + date (4-person concurrent limit)
 app.post("/api/clubhouse/logs", async (req, res) => {
   try {
     const { unitNumber, ownerName, date, persons } = req.body;
@@ -411,6 +422,7 @@ app.post("/api/clubhouse/logs", async (req, res) => {
   }
 });
 
+// Mark exitTime for a specific person inside a clubhouse log doc
 app.put("/api/clubhouse/logs/:logId/person/:personId/exit", async (req, res) => {
   try {
     const { logId, personId } = req.params;
@@ -617,6 +629,64 @@ app.put("/api/maintenance/:id/pay", async (req, res) => {
     );
 
     res.json(updated);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/maintenance/pay-upcoming", async (req, res) => {
+  try {
+    const { unitNumber, ownerName, year, month, dueDate, amount } = req.body;
+    if (!unitNumber || !month || !dueDate) {
+      return res
+        .status(400)
+        .json({ error: "unitNumber, month, and dueDate are required." });
+    }
+
+    const col = db.collection("society_maintenance");
+    const cleanUnit = String(unitNumber).trim();
+    const cleanMonth = String(month).trim();
+    const cleanDueDate = String(dueDate).trim();
+    const todayStr = getLocalDateKey();
+    const nextStatus = todayStr < cleanDueDate ? "Early Pay" : "On Time";
+
+    const existing = await col.findOne({
+      unitNumber: unitFilter(cleanUnit),
+      month: cleanMonth,
+    });
+
+    if (existing) {
+      const updated = await col.findOneAndUpdate(
+        { _id: existing._id },
+        {
+          $set: {
+            status: nextStatus,
+            paidOn: todayStr,
+            updatedAt: new Date(),
+          },
+        },
+        { returnDocument: "after" }
+      );
+      return res.json(updated);
+    }
+
+    const now = new Date();
+    const doc = {
+      unitNumber: cleanUnit,
+      ownerName: String(ownerName || "").trim(),
+      year: Number(year) || Number(cleanDueDate.slice(0, 4)),
+      month: cleanMonth,
+      amount: Number(amount ?? DEFAULT_MAINTENANCE_AMOUNT),
+      dueDate: cleanDueDate,
+      status: nextStatus,
+      paidOn: todayStr,
+      receiptUrl: "",
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const result = await col.insertOne(doc);
+    res.status(201).json({ ...doc, _id: result.insertedId });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

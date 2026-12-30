@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { CheckCircle2, AlertCircle, Lock, History } from "lucide-react";
+import { CheckCircle2, AlertCircle, Lock, History, Clock } from "lucide-react";
 
 const API_URL =
   import.meta.env.VITE_API_URL ||
@@ -10,6 +10,21 @@ const API_URL =
     : "https://society-app-mv1b.onrender.com/api");
 
 const DEFAULT_MAINTENANCE_AMOUNT = 1750;
+
+const MONTH_NAMES = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
 
 const toDateKey = (dateObj) => {
   const y = dateObj.getFullYear();
@@ -42,8 +57,22 @@ const extractYear = (item) => {
 const formatINR = (amount) =>
   `₹${Number(amount ?? DEFAULT_MAINTENANCE_AMOUNT).toLocaleString("en-IN")}`;
 
+const getNextMonthMeta = (baseDate = new Date()) => {
+  const next = new Date(baseDate.getFullYear(), baseDate.getMonth() + 1, 10);
+  const year = next.getFullYear();
+  const monthName = MONTH_NAMES[next.getMonth()];
+  return {
+    year,
+    month: `${monthName} ${year}`,
+    dueDate: toDateKey(next),
+  };
+};
+
 export default function SocietyMaintenance({ user, darkMode, showToast }) {
-  const currentYear = new Date().getFullYear();
+  const nowDate = useMemo(() => new Date(), []);
+  const currentYear = nowDate.getFullYear();
+  const nextMonthMeta = useMemo(() => getNextMonthMeta(nowDate), [nowDate]);
+
   const previousYearOptions = useMemo(
     () => [currentYear - 1, currentYear - 2],
     [currentYear]
@@ -55,7 +84,7 @@ export default function SocietyMaintenance({ user, darkMode, showToast }) {
   const [currentYearMaintenance, setCurrentYearMaintenance] = useState([]);
   const [archiveYearMaintenance, setArchiveYearMaintenance] = useState([]);
   const [loadingMaintenance, setLoadingMaintenance] = useState(false);
-  const [payingId, setPayingId] = useState(null);
+  const [payingKey, setPayingKey] = useState(null);
 
   const cardCls = darkMode
     ? "bg-slate-900 border-slate-800 text-slate-100"
@@ -72,10 +101,15 @@ export default function SocietyMaintenance({ user, darkMode, showToast }) {
     if (!user?.unitNumber) return;
     if (!silent) setLoadingMaintenance(true);
     try {
-      const [currRes, archRes, allRes] = await Promise.all([
+      const [currRes, nextRes, archRes, allRes] = await Promise.all([
         fetch(
           `${API_URL}/maintenance?unitNumber=${unitParam}&year=${currentYear}`
         ),
+        nextMonthMeta.year !== currentYear
+          ? fetch(
+              `${API_URL}/maintenance?unitNumber=${unitParam}&year=${nextMonthMeta.year}`
+            )
+          : Promise.resolve(null),
         fetch(
           `${API_URL}/maintenance?unitNumber=${unitParam}&year=${archiveYear}`
         ),
@@ -83,28 +117,56 @@ export default function SocietyMaintenance({ user, darkMode, showToast }) {
       ]);
 
       const currData = currRes.ok ? await currRes.json() : [];
+      const nextData = nextRes && nextRes.ok ? await nextRes.json() : [];
       const archData = archRes.ok ? await archRes.json() : [];
       const allData = allRes.ok ? await allRes.json() : [];
 
       const currList = Array.isArray(currData)
         ? currData
         : currData?.records || [];
+      const nextList = Array.isArray(nextData)
+        ? nextData
+        : nextData?.records || [];
       const archList = Array.isArray(archData)
         ? archData
         : archData?.records || [];
       const allList = Array.isArray(allData) ? allData : allData?.records || [];
 
-      const finalCurr =
+      const baseCurr =
         currList.length > 0
           ? currList
           : allList.filter((m) => extractYear(m) === currentYear);
+
+      const nextMonthDbRow = [...nextList, ...allList].find(
+        (m) => m.month === nextMonthMeta.month
+      );
+
+      const mergedCurrentRows = nextMonthDbRow
+        ? [...baseCurr, nextMonthDbRow].filter(
+            (row, index, arr) =>
+              arr.findIndex(
+                (r) => (r._id || r.month) === (row._id || row.month)
+              ) === index
+          )
+        : [
+            ...baseCurr,
+            {
+              _id: `upcoming-${nextMonthMeta.dueDate}`,
+              isVirtualUpcoming: true,
+              month: nextMonthMeta.month,
+              year: nextMonthMeta.year,
+              amount: DEFAULT_MAINTENANCE_AMOUNT,
+              dueDate: nextMonthMeta.dueDate,
+              status: "Upcoming",
+            },
+          ];
 
       const finalArch =
         archList.length > 0
           ? archList
           : allList.filter((m) => extractYear(m) === Number(archiveYear));
 
-      setCurrentYearMaintenance(finalCurr);
+      setCurrentYearMaintenance(mergedCurrentRows);
       setArchiveYearMaintenance(finalArch);
     } catch (err) {
       if (!silent && showToast) {
@@ -122,15 +184,35 @@ export default function SocietyMaintenance({ user, darkMode, showToast }) {
     if (user?.unitNumber) {
       fetchMaintenanceData(selectedArchiveYear);
     }
-  }, [user?.unitNumber, selectedArchiveYear, currentYear]);
+  }, [user?.unitNumber, selectedArchiveYear, currentYear, nextMonthMeta.month]);
 
   const handleMaintenancePay = async (item) => {
-    if (payingId) return;
-    setPayingId(item._id);
+    const rowKey = item._id || item.month;
+    if (payingKey) return;
+    setPayingKey(rowKey);
+
     try {
-      const res = await fetch(`${API_URL}/maintenance/${item._id}/pay`, {
-        method: "PUT",
-      });
+      const isVirtual = Boolean(item.isVirtualUpcoming);
+      const res = await fetch(
+        isVirtual
+          ? `${API_URL}/maintenance/pay-upcoming`
+          : `${API_URL}/maintenance/${item._id}/pay`,
+        {
+          method: isVirtual ? "POST" : "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: isVirtual
+            ? JSON.stringify({
+                unitNumber: user.unitNumber,
+                ownerName: user.name,
+                year: item.year,
+                month: item.month,
+                dueDate: item.dueDate,
+                amount: Number(item.amount ?? DEFAULT_MAINTENANCE_AMOUNT),
+              })
+            : undefined,
+        }
+      );
+
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         if (showToast) {
@@ -138,6 +220,7 @@ export default function SocietyMaintenance({ user, darkMode, showToast }) {
         }
         return;
       }
+
       await fetchMaintenanceData(selectedArchiveYear, true);
       if (showToast) {
         showToast(`${item.month} (${formatINR(item.amount)}) paid!`);
@@ -145,7 +228,7 @@ export default function SocietyMaintenance({ user, darkMode, showToast }) {
     } catch {
       if (showToast) showToast("Server connect nahi ho pa raha.", "error");
     } finally {
-      setPayingId(null);
+      setPayingKey(null);
     }
   };
 
@@ -213,15 +296,16 @@ export default function SocietyMaintenance({ user, darkMode, showToast }) {
               }`}
             >
               {rows.map((m) => {
+                const rowKey = m._id || m.month;
                 const isPaid =
                   m.status === "On Time" ||
                   m.status === "Early Pay" ||
                   m.status === "Delayed Paid";
-                const isDelayedUnpaid = m.status === "Delayed";
+                const canPayNow = m.status === "Delayed" || m.status === "Upcoming";
 
                 return (
                   <tr
-                    key={m._id}
+                    key={rowKey}
                     className={
                       darkMode ? "hover:bg-slate-800/40" : "hover:bg-slate-50"
                     }
@@ -243,6 +327,8 @@ export default function SocietyMaintenance({ user, darkMode, showToast }) {
                       >
                         {isPaid ? (
                           <CheckCircle2 size={12} />
+                        ) : m.status === "Upcoming" ? (
+                          <Clock size={12} />
                         ) : (
                           <AlertCircle size={12} />
                         )}
@@ -263,14 +349,14 @@ export default function SocietyMaintenance({ user, darkMode, showToast }) {
                         >
                           <Lock size={12} /> View Receipt
                         </button>
-                      ) : isDelayedUnpaid ? (
+                      ) : canPayNow ? (
                         <button
                           type="button"
-                          disabled={payingId === m._id}
+                          disabled={payingKey === rowKey}
                           onClick={() => handleMaintenancePay(m)}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white"
                         >
-                          {payingId === m._id
+                          {payingKey === rowKey
                             ? "Paying..."
                             : `Pay ${formatINR(m.amount)}`}
                         </button>
@@ -278,7 +364,6 @@ export default function SocietyMaintenance({ user, darkMode, showToast }) {
                         <button
                           type="button"
                           disabled
-                          title="Upcoming dues can be paid closer to due date"
                           className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-not-allowed opacity-50 ${
                             darkMode
                               ? "bg-slate-800 border-slate-700 text-slate-400"
