@@ -42,6 +42,17 @@ const getLocalDateKey = (date = new Date()) => {
   return `${y}-${m}-${d}`;
 };
 
+const formatPaidDateTime = (date = new Date()) => {
+  const paidOn = getLocalDateKey(date);
+  const paidTime = date.toLocaleTimeString("en-IN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: true,
+  });
+  return { paidAt: date, paidOn, paidTime };
+};
+
 // ================= SORTING HELPERS =================
 
 // Flats sort: G-9, F-9, S-9, T-9 -> G-10, F-10, S-10, T-10
@@ -607,11 +618,11 @@ app.put("/api/maintenance/:id/pay", async (req, res) => {
       return res.status(404).json({ error: "Maintenance record not found" });
     }
 
-    const todayStr = getLocalDateKey();
+    const paidMeta = formatPaidDateTime(new Date());
     let nextStatus = "On Time";
-    if (record.status === "Delayed" || todayStr > record.dueDate) {
+    if (record.status === "Delayed" || paidMeta.paidOn > record.dueDate) {
       nextStatus = "Delayed Paid";
-    } else if (todayStr < record.dueDate) {
+    } else if (paidMeta.paidOn < record.dueDate) {
       nextStatus = "Early Pay";
     }
 
@@ -620,9 +631,9 @@ app.put("/api/maintenance/:id/pay", async (req, res) => {
       {
         $set: {
           status: nextStatus,
-          paidOn: todayStr,
+          ...paidMeta,
           amount: Number(record.amount ?? DEFAULT_MAINTENANCE_AMOUNT),
-          updatedAt: new Date(),
+          updatedAt: paidMeta.paidAt,
         },
       },
       { returnDocument: "after" }
@@ -647,8 +658,8 @@ app.post("/api/maintenance/pay-upcoming", async (req, res) => {
     const cleanUnit = String(unitNumber).trim();
     const cleanMonth = String(month).trim();
     const cleanDueDate = String(dueDate).trim();
-    const todayStr = getLocalDateKey();
-    const nextStatus = todayStr < cleanDueDate ? "Early Pay" : "On Time";
+    const paidMeta = formatPaidDateTime(new Date());
+    const nextStatus = paidMeta.paidOn < cleanDueDate ? "Early Pay" : "On Time";
 
     const existing = await col.findOne({
       unitNumber: unitFilter(cleanUnit),
@@ -661,8 +672,8 @@ app.post("/api/maintenance/pay-upcoming", async (req, res) => {
         {
           $set: {
             status: nextStatus,
-            paidOn: todayStr,
-            updatedAt: new Date(),
+            ...paidMeta,
+            updatedAt: paidMeta.paidAt,
           },
         },
         { returnDocument: "after" }
@@ -670,7 +681,6 @@ app.post("/api/maintenance/pay-upcoming", async (req, res) => {
       return res.json(updated);
     }
 
-    const now = new Date();
     const doc = {
       unitNumber: cleanUnit,
       ownerName: String(ownerName || "").trim(),
@@ -679,10 +689,10 @@ app.post("/api/maintenance/pay-upcoming", async (req, res) => {
       amount: Number(amount ?? DEFAULT_MAINTENANCE_AMOUNT),
       dueDate: cleanDueDate,
       status: nextStatus,
-      paidOn: todayStr,
+      ...paidMeta,
       receiptUrl: "",
-      createdAt: now,
-      updatedAt: now,
+      createdAt: paidMeta.paidAt,
+      updatedAt: paidMeta.paidAt,
     };
 
     const result = await col.insertOne(doc);
