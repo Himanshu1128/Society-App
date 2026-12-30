@@ -5,13 +5,16 @@ require("dotenv").config();
 
 const app = express();
 app.use(cors());
-// Base64 Aadhaar image/PDF upload ke liye limit badhayi gayi hai
+// Base64 image/PDF upload ke liye limit badhayi gayi hai
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 
 const PORT = process.env.PORT || 5000;
 const MONGO_URI = process.env.MONGO_URI || process.env.MONGODB_URI;
 const DB_NAME = process.env.DB_NAME || "society_app_prod";
+
+const DEFAULT_MAINTENANCE_AMOUNT = 1750;
+const MAX_CLUB_CAPACITY = 4;
 
 let db;
 
@@ -22,9 +25,25 @@ async function connectDB() {
   console.log(`Connected to MongoDB database: ${DB_NAME}`);
 }
 
+const isValidObjectId = (id) => ObjectId.isValid(String(id || ""));
+
+const escapeRegex = (str) =>
+  String(str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const unitFilter = (unitNumber) => ({
+  $regex: `^${escapeRegex(String(unitNumber).trim())}$`,
+  $options: "i",
+});
+
+const getLocalDateKey = (date = new Date()) => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+};
+
 // ================= SORTING HELPERS =================
 
-// Flats sort: G-9, F-9, S-9, T-9 -> G-10, F-10, S-10, T-10
 const FLOOR_ORDER = { G: 1, F: 2, S: 3, T: 4 };
 
 const sortFlats = (list) => {
@@ -54,7 +73,6 @@ const sortFlats = (list) => {
   });
 };
 
-// Houses sort: 1, 2, 3, ..., 112, 112A, 114...
 const sortHouses = (list) => {
   return list.sort((a, b) => {
     const strA = String(a.houseNumber || "").trim().toUpperCase();
@@ -92,16 +110,10 @@ app.post("/api/login", async (req, res) => {
       return res.status(401).json({ error: "Invalid OTP. Use 1234." });
     }
 
-    // Admin login
     if (role === "admin" && phone === "9999999999") {
-      return res.json({
-        role: "admin",
-        name: "Admin",
-        phone,
-      });
+      return res.json({ role: "admin", name: "Admin", phone });
     }
 
-    // Dummy Flat Owner login (G-12A)
     if (role === "owner" && phone === "8888888888") {
       const flat = await db.collection("flats").findOne({ flatNumber: "G-12A" });
       return res.json({
@@ -116,7 +128,6 @@ app.post("/api/login", async (req, res) => {
       });
     }
 
-    // Dummy House Owner login (Unit 46)
     if (role === "owner" && phone === "7777777777") {
       const house = await db.collection("houses").findOne({ houseNumber: "46" });
       return res.json({
@@ -133,7 +144,6 @@ app.post("/api/login", async (req, res) => {
       });
     }
 
-    // Real Owner login by registered phone number
     const house = await db.collection("houses").findOne({ ownerPhone: phone });
     if (house) {
       return res.json({
@@ -260,7 +270,9 @@ app.put("/api/flats/:id", async (req, res) => {
 // ================= COMPLAINTS =================
 app.get("/api/complaints", async (req, res) => {
   try {
-    const filter = req.query.unitNumber ? { unitNumber: req.query.unitNumber } : {};
+    const filter = req.query.unitNumber
+      ? { unitNumber: unitFilter(req.query.unitNumber) }
+      : {};
     const complaints = await db
       .collection("complaints")
       .find(filter)
@@ -288,6 +300,10 @@ app.post("/api/complaints", async (req, res) => {
 
 app.put("/api/complaints/:id", async (req, res) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: "Invalid complaint ID" });
+    }
+
     const { status, assignedWorker, feedback } = req.body;
     const updateFields = {};
 
@@ -302,13 +318,306 @@ app.put("/api/complaints/:id", async (req, res) => {
       { returnDocument: "after" }
     );
 
-    if (!updated) {
-      return res.status(404).json({ error: "Complaint not found" });
-    }
-
+    if (!updated) return res.status(404).json({ error: "Complaint not found" });
     res.json(updated);
   } catch (err) {
     console.error("Complaint update error:", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ================= CLUBHOUSE LOGS (clubhouse_logs) =================
+app.get("/api/clubhouse/logs", async (req, res) => {
+  try {
+    const filter = {};
+    if (req.query.unitNumber) {
+      filter.unitNumber = unitFilter(req.query.unitNumber);
+    }
+    if (req.query.date) {
+      filter.date = String(req.query.date).trim();
+    }
+
+    const logs = await db
+      .collection("clubhouse_logs")
+      .find(filter)
+      .sort({ date: -1, createdAt: -1 })
+      .toArray();
+    res.json(logs);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/clubhouse/logs", async (req, res) => {
+  try {
+    const { unitNumber, ownerName, date, persons } = req.body;
+    if (!unitNumber || !date || !Array.isArray(persons) || persons.length === 0) {
+      return res
+        .status(400)
+        .json({ error: "unitNumber, date, and persons array are required." });
+    }
+
+    const cleanUnit = String(unitNumber).trim();
+    const cleanDate = String(date).trim();
+    const col = db.collection("clubhouse_logs");
+
+    const existing = await col.findOne({
+      unitNumber: unitFilter(cleanUnit),
+      date: cleanDate,
+    });
+    const currentInside = existing
+      ? (existing.persons || []).filter((p) => !p.exitTime).length
+      : 0;
+
+    if (currentInside + persons.length > MAX_CLUB_CAPACITY) {
+      return res.status(400).json({
+        error: "4 person already in club (per-day limit 4 person at a time as per rule).",
+      });
+    }
+
+    const formattedPersons = persons.map((p) => ({
+      _id: new ObjectId(),
+      name: String(p.name || "").trim(),
+      relation: String(p.relation || "Family").trim(),
+      zone: String(p.zone || "Clubhouse Lounge").trim(),
+      entryTime: String(p.entryTime || "").trim(),
+      exitTime: p.exitTime || null,
+    }));
+
+    if (!existing) {
+      const doc = {
+        unitNumber: cleanUnit,
+        ownerName: String(ownerName || "").trim(),
+        date: cleanDate,
+        persons: formattedPersons,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      const inserted = await col.insertOne(doc);
+      return res.status(201).json({ ...doc, _id: inserted.insertedId });
+    }
+
+    const updated = await col.findOneAndUpdate(
+      { _id: existing._id },
+      {
+        $push: { persons: { $each: formattedPersons } },
+        $set: { updatedAt: new Date() },
+      },
+      { returnDocument: "after" }
+    );
+    res.status(201).json(updated);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put("/api/clubhouse/logs/:logId/person/:personId/exit", async (req, res) => {
+  try {
+    const { logId, personId } = req.params;
+    if (!isValidObjectId(logId) || !isValidObjectId(personId)) {
+      return res.status(400).json({ error: "Invalid logId or personId" });
+    }
+
+    const updated = await db.collection("clubhouse_logs").findOneAndUpdate(
+      { _id: new ObjectId(logId), "persons._id": new ObjectId(personId) },
+      {
+        $set: {
+          "persons.$.exitTime":
+            req.body.exitTime || new Date().toLocaleTimeString("en-IN"),
+          updatedAt: new Date(),
+        },
+      },
+      { returnDocument: "after" }
+    );
+
+    if (!updated) return res.status(404).json({ error: "Log or person not found" });
+    res.json(updated);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ================= CLUBHOUSE BOOKINGS (clubhouse_bookings) =================
+app.get("/api/clubhouse/bookings", async (req, res) => {
+  try {
+    const filter = {};
+    if (req.query.unitNumber) {
+      filter.unitNumber = unitFilter(req.query.unitNumber);
+    }
+    const bookings = await db
+      .collection("clubhouse_bookings")
+      .find(filter)
+      .sort({ requestedAt: -1, createdAt: -1 })
+      .toArray();
+    res.json(bookings);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get("/api/clubhouse/booked-dates", async (req, res) => {
+  try {
+    const booked = await db
+      .collection("clubhouse_bookings")
+      .find({ status: "Booked" }, { projection: { eventDate: 1, _id: 0 } })
+      .toArray();
+    const uniqueDates = [...new Set(booked.map((b) => b.eventDate).filter(Boolean))];
+    res.json(uniqueDates);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/clubhouse/bookings", async (req, res) => {
+  try {
+    const {
+      unitNumber,
+      ownerName,
+      ownerPhone,
+      eventType,
+      guests,
+      eventDate,
+      timeSlot,
+      notes,
+    } = req.body;
+
+    if (!unitNumber || !eventDate || !timeSlot) {
+      return res
+        .status(400)
+        .json({ error: "unitNumber, eventDate, and timeSlot are required." });
+    }
+
+    const cleanDate = String(eventDate).trim();
+    const alreadyBooked = await db.collection("clubhouse_bookings").findOne({
+      eventDate: cleanDate,
+      status: "Booked",
+    });
+    if (alreadyBooked) {
+      return res.status(400).json({ error: "Yeh date pehle se booked hai." });
+    }
+
+    const now = new Date();
+    const doc = {
+      unitNumber: String(unitNumber).trim(),
+      ownerName: String(ownerName || "").trim(),
+      ownerPhone: String(ownerPhone || "").trim(),
+      eventType: String(eventType || "Party").trim(),
+      guests: Number(guests) || 1,
+      eventDate: cleanDate,
+      timeSlot: String(timeSlot).trim(),
+      status: "Requested",
+      requestedAt: now,
+      confirmedAt: null,
+      rejectedAt: null,
+      cancelledAt: null,
+      rejectionReason: "",
+      notes: String(notes || "").trim(),
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const result = await db.collection("clubhouse_bookings").insertOne(doc);
+    res.status(201).json({ ...doc, _id: result.insertedId });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put("/api/clubhouse/bookings/:id", async (req, res) => {
+  try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: "Invalid booking ID" });
+    }
+
+    const { status, rejectionReason } = req.body;
+    const allowed = ["Requested", "Booked", "Rejected", "Cancelled"];
+    if (!allowed.includes(status)) {
+      return res.status(400).json({ error: "Invalid booking status" });
+    }
+
+    const now = new Date();
+    const updateFields = { status, updatedAt: now };
+
+    if (status === "Booked") updateFields.confirmedAt = now;
+    if (status === "Rejected") {
+      updateFields.rejectedAt = now;
+      updateFields.rejectionReason = String(rejectionReason || "").trim();
+    }
+    if (status === "Cancelled") updateFields.cancelledAt = now;
+
+    const updated = await db.collection("clubhouse_bookings").findOneAndUpdate(
+      { _id: new ObjectId(req.params.id) },
+      { $set: updateFields },
+      { returnDocument: "after" }
+    );
+
+    if (!updated) return res.status(404).json({ error: "Booking not found" });
+    res.json(updated);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ================= SOCIETY MAINTENANCE (society_maintenance) =================
+app.get("/api/maintenance", async (req, res) => {
+  try {
+    const filter = {};
+    if (req.query.unitNumber) {
+      filter.unitNumber = unitFilter(req.query.unitNumber);
+    }
+    if (req.query.year) {
+      const yr = Number(req.query.year);
+      if (!Number.isNaN(yr)) {
+        filter.$or = [{ year: yr }, { year: String(yr) }];
+      }
+    }
+
+    const records = await db
+      .collection("society_maintenance")
+      .find(filter)
+      .sort({ dueDate: 1 })
+      .toArray();
+    res.json(records);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put("/api/maintenance/:id/pay", async (req, res) => {
+  try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: "Invalid maintenance ID" });
+    }
+
+    const col = db.collection("society_maintenance");
+    const record = await col.findOne({ _id: new ObjectId(req.params.id) });
+    if (!record) {
+      return res.status(404).json({ error: "Maintenance record not found" });
+    }
+
+    const todayStr = getLocalDateKey();
+    let nextStatus = "On Time";
+    if (record.status === "Delayed" || todayStr > record.dueDate) {
+      nextStatus = "Delayed Paid";
+    } else if (todayStr < record.dueDate) {
+      nextStatus = "Early Pay";
+    }
+
+    const updated = await col.findOneAndUpdate(
+      { _id: record._id },
+      {
+        $set: {
+          status: nextStatus,
+          paidOn: todayStr,
+          amount: Number(record.amount ?? DEFAULT_MAINTENANCE_AMOUNT),
+          updatedAt: new Date(),
+        },
+      },
+      { returnDocument: "after" }
+    );
+
+    res.json(updated);
+  } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });

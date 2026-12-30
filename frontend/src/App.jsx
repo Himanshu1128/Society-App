@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import Clubhouse from "./Club-House.jsx";
 import {
   Home,
   Building2,
@@ -25,10 +26,39 @@ import {
   RefreshCw,
 } from "lucide-react";
 
-const API_URL = "https://society-app-mv1b.onrender.com/api";
+const API_URL =
+  import.meta.env.VITE_API_URL ||
+  (typeof window !== "undefined" &&
+  (window.location.hostname === "localhost" ||
+    window.location.hostname === "127.0.0.1")
+    ? "http://localhost:5000/api"
+    : "https://society-app-mv1b.onrender.com/api");
+
 const ITEMS_PER_PAGE = 20;
 const COMPLAINT_MAX_CHARS = 200;
 const FEEDBACK_MAX_CHARS = 50;
+
+function RupeeReceiptIcon({ size = 18, className = "" }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z" />
+      <path d="M9 7h6" />
+      <path d="M9 10h6" />
+      <path d="M9 7c2.2 0 3.5 1.1 3.5 2.7S11.2 12.2 9 12.2L14 18" />
+    </svg>
+  );
+}
 
 function DwarkeshLogo({ dark = false }) {
   return (
@@ -190,7 +220,6 @@ export default function App() {
   });
   const [menuOpen, setMenuOpen] = useState(false);
   const drawerOpenedAtRef = useRef(0);
-  const drawerOpenScrollYRef = useRef(0);
   const [toast, setToast] = useState(null);
 
   const [items, setItems] = useState([]);
@@ -247,7 +276,6 @@ export default function App() {
       const next = !prev;
       if (next) {
         drawerOpenedAtRef.current = Date.now();
-        drawerOpenScrollYRef.current = window.scrollY;
       }
       return next;
     });
@@ -269,15 +297,16 @@ export default function App() {
     }
   }, [resolving, feedback]);
 
-  // Mobile drawer auto-close ONLY on real user scroll after open grace period
   useEffect(() => {
     if (!menuOpen) return;
-    const handleScroll = () => {
-      if (window.innerWidth >= 768) return;
-      const elapsed = Date.now() - drawerOpenedAtRef.current;
-      const deltaY = Math.abs(window.scrollY - drawerOpenScrollYRef.current);
-      if (elapsed > 350 && deltaY > 24) {
+    const closeDrawer = () => {
+      if (window.innerWidth < 768) {
         setMenuOpen(false);
+      }
+    };
+    const handleScroll = () => {
+      if (Date.now() - drawerOpenedAtRef.current > 150) {
+        closeDrawer();
       }
     };
     window.addEventListener("scroll", handleScroll, { passive: true });
@@ -449,6 +478,7 @@ export default function App() {
     if (!silent) setLoading(true);
     try {
       const res = await fetch(`${API_URL}/${type}`);
+      if (!res.ok) throw new Error(`Failed to fetch ${type}`);
       const data = await res.json();
       setItems(Array.isArray(data) ? data : []);
     } catch {
@@ -464,6 +494,7 @@ export default function App() {
     if (!currentUser || currentUser.role !== "owner") return;
     try {
       const res = await fetch(`${API_URL}/${currentUser.unitType}`);
+      if (!res.ok) return;
       const list = await res.json();
       if (!Array.isArray(list)) return;
 
@@ -500,6 +531,7 @@ export default function App() {
         ? `${API_URL}/complaints?unitNumber=${encodeURIComponent(unitNumber)}`
         : `${API_URL}/complaints`;
       const res = await fetch(url);
+      if (!res.ok) throw new Error("Failed to fetch complaints");
       const data = await res.json();
       const nextList = Array.isArray(data) ? data : [];
 
@@ -539,7 +571,6 @@ export default function App() {
     }
   };
 
-  // Auto-refresh: Admin = 45 sec, Owner = 20 sec
   useEffect(() => {
     if (!user) return;
     if (user.role === "admin") {
@@ -717,7 +748,7 @@ export default function App() {
       ...(isRental && rentalAadhaar
         ? {
             aadhaarCard: rentalAadhaar,
-            aadhaarFileName: rentalAadhaarName || "aadhaar_document",
+            aadhaarFileName: rentalAadhaarName || "id_document",
           }
         : {}),
     };
@@ -1167,6 +1198,15 @@ export default function App() {
         </div>
       </div>
 
+      {/* Mobile Drawer Outside-Tap Backdrop */}
+      {menuOpen && (
+        <div
+          onClick={() => setMenuOpen(false)}
+          className="md:hidden fixed inset-0 top-[68px] z-20 bg-black/30"
+          aria-hidden="true"
+        />
+      )}
+
       {/* Fixed Sidebar */}
       <aside
         className={`${
@@ -1302,6 +1342,36 @@ export default function App() {
                   }`}
                 >
                   <AlertCircle size={18} /> My Complaints
+                </button>
+                <button
+                  onClick={() => {
+                    setActiveTab("clubhouse");
+                    setMenuOpen(false);
+                  }}
+                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-left text-sm transition ${
+                    activeTab === "clubhouse"
+                      ? "bg-emerald-600 font-semibold"
+                      : darkMode
+                        ? "hover:bg-slate-800 text-slate-300"
+                        : "hover:bg-emerald-700"
+                  }`}
+                >
+                  <Sparkles size={18} /> Clubhouse
+                </button>
+                <button
+                  onClick={() => {
+                    setActiveTab("society-maintenance");
+                    setMenuOpen(false);
+                  }}
+                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-left text-sm transition ${
+                    activeTab === "society-maintenance"
+                      ? "bg-emerald-600 font-semibold"
+                      : darkMode
+                        ? "hover:bg-slate-800 text-slate-300"
+                        : "hover:bg-emerald-700"
+                  }`}
+                >
+                  <RupeeReceiptIcon size={18} /> Society Maintenance
                 </button>
                 <button
                   onClick={() => {
@@ -2378,6 +2448,26 @@ export default function App() {
               )}
             </div>
           </div>
+        )}
+
+        {/* ===== OWNER: CLUBHOUSE ===== */}
+        {user.role === "owner" && activeTab === "clubhouse" && (
+          <Clubhouse
+            user={user}
+            darkMode={darkMode}
+            showToast={showToast}
+            initialTab="logs"
+          />
+        )}
+
+        {/* ===== OWNER: SOCIETY MAINTENANCE ===== */}
+        {user.role === "owner" && activeTab === "society-maintenance" && (
+          <Clubhouse
+            user={user}
+            darkMode={darkMode}
+            showToast={showToast}
+            initialTab="maintenance"
+          />
         )}
 
         {/* ===== OWNER: ACCOUNT SETTINGS ===== */}
