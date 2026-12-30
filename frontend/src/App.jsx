@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Home,
   Building2,
@@ -22,12 +22,15 @@ import {
   Sun,
   Upload,
   FileText,
+  RefreshCw,
 } from "lucide-react";
 
-const API_URL = "https://society-app-mv1b.onrender.com/api";
+// Local test ke liye localhost; Vercel push se pehle Render URL wapas set karein
+const API_URL = "http://localhost:5000/api";
 const ITEMS_PER_PAGE = 20;
+const COMPLAINT_MAX_CHARS = 200;
+const FEEDBACK_MAX_CHARS = 50;
 
-// Static SVG Logo Component for Dwarkesh Grand
 function DwarkeshLogo({ dark = false }) {
   return (
     <div className="flex items-center gap-3">
@@ -74,6 +77,34 @@ function DwarkeshLogo({ dark = false }) {
   );
 }
 
+function AnimatedWaitBanner({ dark = false, text = "Waking up server..." }) {
+  return (
+    <div
+      className={`rounded-xl border p-3 space-y-2 ${
+        dark
+          ? "bg-slate-800/70 border-slate-700 text-slate-300"
+          : "bg-emerald-50/70 border-emerald-200 text-emerald-900"
+      }`}
+    >
+      <div className="flex items-center justify-between text-xs font-medium">
+        <span>{text}</span>
+        <span className="flex items-center gap-1">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:-0.2s]" />
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:-0.1s]" />
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce" />
+        </span>
+      </div>
+      <div
+        className={`h-1.5 w-full rounded-full overflow-hidden ${
+          dark ? "bg-slate-700" : "bg-emerald-100"
+        }`}
+      >
+        <div className="h-full w-1/2 rounded-full bg-emerald-600 animate-pulse" />
+      </div>
+    </div>
+  );
+}
+
 const formatOccupancy = (status) => {
   if (status === "owner_residing") return "Owner Residing";
   if (status === "rented") return "Rented";
@@ -88,8 +119,9 @@ const getOccupancyNote = (status) => {
   return "Status not updated";
 };
 
+const clampChars = (value, max) => Array.from(value).slice(0, max).join("");
+
 export default function App() {
-  // Theme state (Light / Dark mode saved in localStorage)
   const [darkMode, setDarkMode] = useState(() => {
     try {
       return localStorage.getItem("society_theme") === "dark";
@@ -138,7 +170,6 @@ export default function App() {
       : "bg-amber-100 text-amber-800 border-amber-200";
   };
 
-  // Auth state (har browser tab ke liye alag session rakhne ke liye sessionStorage)
   const [user, setUser] = useState(() => {
     try {
       const saved = sessionStorage.getItem("society_user");
@@ -151,65 +182,92 @@ export default function App() {
   const [phone, setPhone] = useState("8888888888");
   const [otp, setOtp] = useState("");
   const [loginError, setLoginError] = useState("");
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [loginSlow, setLoginSlow] = useState(false);
+  const [loginLockedByError, setLoginLockedByError] = useState(false);
 
-  // Shared UI state (per-tab sessionStorage)
   const [activeTab, setActiveTab] = useState(() => {
     return sessionStorage.getItem("society_activeTab") || "houses";
   });
   const [menuOpen, setMenuOpen] = useState(false);
   const [toast, setToast] = useState(null);
 
-  // Admin data state
   const [items, setItems] = useState([]);
   const [complaints, setComplaints] = useState([]);
   const [search, setSearch] = useState("");
   const [complaintSearch, setComplaintSearch] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
   const [loading, setLoading] = useState(false);
+  const [refreshingAdmin, setRefreshingAdmin] = useState(false);
 
-  // Admin Modals
   const [editing, setEditing] = useState(null);
   const [familyMembersCount, setFamilyMembersCount] = useState("");
   const [occupancyStatus, setOccupancyStatus] = useState("");
   const [viewingFamily, setViewingFamily] = useState(null);
-  const [viewingAadhaar, setViewingAadhaar] = useState(null); // { name, data, fileName }
+  const [viewingAadhaar, setViewingAadhaar] = useState(null);
 
-  // Admin Assign Worker Modal
   const [assigning, setAssigning] = useState(null);
   const [workerName, setWorkerName] = useState("");
   const [workerPhone, setWorkerPhone] = useState("");
   const [workerRole, setWorkerRole] = useState("Plumber");
 
-  // Owner Family Members state
   const [myFamily, setMyFamily] = useState([]);
   const [newMember, setNewMember] = useState("");
   const [newRelation, setNewRelation] = useState("Husband");
   const [otherType, setOtherType] = useState("Relative");
-  const [rentalAadhaar, setRentalAadhaar] = useState(""); // Base64 string
+  const [rentalAadhaar, setRentalAadhaar] = useState("");
   const [rentalAadhaarName, setRentalAadhaarName] = useState("");
   const [savingFamily, setSavingFamily] = useState(false);
 
-  // Owner Mobile Number update state
   const [editPhone, setEditPhone] = useState(user?.phone || "");
   const [savingPhone, setSavingPhone] = useState(false);
 
-  // Owner New Complaint state
+  // Complaint state (strict 200 chars, no scrollbar)
   const [compTitle, setCompTitle] = useState("");
   const [compCategory, setCompCategory] = useState("Plumbing");
   const [compDesc, setCompDesc] = useState("");
+  const [compLimitNotice, setCompLimitNotice] = useState(false);
   const [submittingComp, setSubmittingComp] = useState(false);
+  const compDescRef = useRef(null);
 
-  // Owner Resolve with Feedback Modal state
+  // Feedback state (strict 50 chars, no scrollbar)
   const [resolving, setResolving] = useState(null);
   const [feedback, setFeedback] = useState("");
+  const [feedbackLimitNotice, setFeedbackLimitNotice] = useState(false);
+  const feedbackRef = useRef(null);
 
-  // Show temporary notification toast
   const showToast = (message, type = "success") => {
     setToast({ message, type });
     setTimeout(() => setToast(null), 3000);
   };
 
-  // User & activeTab ko sessionStorage mein save rakhein (sirf current tab ke liye)
+  const syncTextareaHeight = (el, minPx = 44) => {
+    if (!el) return;
+    el.style.height = "0px";
+    el.style.height = `${Math.max(el.scrollHeight, minPx)}px`;
+  };
+
+  useLayoutEffect(() => {
+    syncTextareaHeight(compDescRef.current, 64);
+  }, [compDesc, activeTab, user]);
+
+  useLayoutEffect(() => {
+    if (resolving) {
+      syncTextareaHeight(feedbackRef.current, 84);
+    }
+  }, [resolving, feedback]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handleScroll = () => {
+      if (window.innerWidth < 768) {
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    return () => window.removeEventListener("scroll", handleScroll);
+  }, [menuOpen]);
+
   useEffect(() => {
     if (user) {
       sessionStorage.setItem("society_user", JSON.stringify(user));
@@ -226,7 +284,6 @@ export default function App() {
     }
   }, [user, activeTab]);
 
-  // Page refresh hone par Owner ki family list aur phone number sync karein
   useEffect(() => {
     if (user?.role === "owner" && Array.isArray(user.familyMembers)) {
       setMyFamily(user.familyMembers);
@@ -236,12 +293,10 @@ export default function App() {
     }
   }, [user]);
 
-  // Tab ya search change hone par pagination page 1 par reset karein
   useEffect(() => {
     setCurrentPage(1);
   }, [activeTab, search]);
 
-  // Handle Rental Aadhaar File Upload (Image/PDF -> Base64)
   const handleAadhaarUpload = (e) => {
     const file = e.target.files?.[0];
     if (!file) {
@@ -264,18 +319,32 @@ export default function App() {
     reader.readAsDataURL(file);
   };
 
-  // Switch role on login screen
   const switchLoginRole = (role) => {
     setLoginRole(role);
     setPhone(role === "admin" ? "9999999999" : "8888888888");
     setOtp("");
     setLoginError("");
+    setLoginLockedByError(false);
   };
 
-  // Login submit
   const handleLogin = async (e) => {
     e.preventDefault();
+    if (isLoggingIn) return;
+
     setLoginError("");
+    setLoginLockedByError(false);
+    setIsLoggingIn(true);
+    setLoginSlow(false);
+
+    const slowTimer = setTimeout(() => {
+      setLoginSlow(true);
+    }, 5000);
+
+    const controller = new AbortController();
+    const abortTimer = setTimeout(() => {
+      controller.abort();
+    }, 25000);
+
     try {
       const res = await fetch(`${API_URL}/login`, {
         method: "POST",
@@ -285,31 +354,52 @@ export default function App() {
           otp: otp.trim(),
           role: loginRole,
         }),
+        signal: controller.signal,
       });
-      const data = await res.json();
+
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setLoginError(data.error || "Login failed");
+        setLoginError(data.error || "User not found / invalid credentials.");
+        setLoginLockedByError(true);
         return;
       }
+
+      setMenuOpen(false);
       setUser(data);
       if (data.role === "admin") {
         setActiveTab("houses");
       } else {
         setActiveTab("my-family");
-        setMyFamily(Array.isArray(data.familyMembers) ? data.familyMembers : []);
+        setMyFamily(
+          Array.isArray(data.familyMembers) ? data.familyMembers : [],
+        );
         setEditPhone(data.phone || "");
       }
     } catch (err) {
-      setLoginError("Server connect nahi ho pa raha. Backend chalu karein.");
+      if (err?.name === "AbortError") {
+        setLoginError(
+          "Server response slow hai. Kripya thodi der baad try karein.",
+        );
+      } else {
+        setLoginError("Server connect nahi ho pa raha. Backend chalu karein.");
+      }
+      setLoginLockedByError(true);
+    } finally {
+      clearTimeout(slowTimer);
+      clearTimeout(abortTimer);
+      setIsLoggingIn(false);
+      setLoginSlow(false);
     }
   };
 
   const handleLogout = () => {
+    setMenuOpen(false);
     sessionStorage.removeItem("society_user");
     sessionStorage.removeItem("society_activeTab");
     setUser(null);
     setOtp("");
     setLoginError("");
+    setLoginLockedByError(false);
     setComplaints([]);
     setItems([]);
     setMyFamily([]);
@@ -321,7 +411,6 @@ export default function App() {
     setCurrentPage(1);
   };
 
-  // Fetch data when tab or user changes
   useEffect(() => {
     if (!user) return;
     if (user.role === "admin") {
@@ -343,7 +432,7 @@ export default function App() {
       const res = await fetch(`${API_URL}/${type}`);
       const data = await res.json();
       setItems(Array.isArray(data) ? data : []);
-    } catch (err) {
+    } catch {
       if (!silent) {
         setItems([]);
         showToast("Data load nahi ho paya.", "error");
@@ -352,7 +441,6 @@ export default function App() {
     if (!silent) setLoading(false);
   };
 
-  // Owner: Admin se update hua latest status, phone & family members background mein sync karein
   const fetchOwnerUnit = async (currentUser) => {
     if (!currentUser || currentUser.role !== "owner") return;
     try {
@@ -379,8 +467,8 @@ export default function App() {
           };
         });
       }
-    } catch (err) {
-      // silent fail during background sync
+    } catch {
+      // silent fail
     }
   };
 
@@ -393,7 +481,7 @@ export default function App() {
       const res = await fetch(url);
       const data = await res.json();
       setComplaints(Array.isArray(data) ? data : []);
-    } catch (err) {
+    } catch {
       if (!silent) {
         setComplaints([]);
         showToast("Complaints load nahi ho payi.", "error");
@@ -402,7 +490,24 @@ export default function App() {
     if (!silent) setLoading(false);
   };
 
-  // Har 10 second mein silent background auto-refresh
+  const handleAdminManualRefresh = async () => {
+    if (refreshingAdmin || user?.role !== "admin") return;
+    setRefreshingAdmin(true);
+    try {
+      if (activeTab === "houses" || activeTab === "flats") {
+        await Promise.all([
+          fetchUnits(activeTab, true),
+          fetchComplaints("", true),
+        ]);
+      } else {
+        await fetchComplaints("", true);
+      }
+      showToast("Data refreshed!");
+    } finally {
+      setRefreshingAdmin(false);
+    }
+  };
+
   useEffect(() => {
     if (!user) return;
     if (user.role === "admin") {
@@ -411,6 +516,7 @@ export default function App() {
       fetchOwnerUnit(user);
     }
 
+    const intervalMs = user.role === "admin" ? 45000 : 20000;
     const interval = setInterval(() => {
       if (user.role === "admin") {
         fetchComplaints("", true);
@@ -423,12 +529,11 @@ export default function App() {
           fetchComplaints(user.unitNumber, true);
         }
       }
-    }, 10000);
+    }, intervalMs);
 
     return () => clearInterval(interval);
   }, [user?.role, user?.unitNumber, user?.unitType, activeTab]);
 
-  // Owner: Update mobile number in DB + session
   const handleUpdatePhone = async (e) => {
     e.preventDefault();
     const cleaned = editPhone.trim();
@@ -445,7 +550,7 @@ export default function App() {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ ownerPhone: cleaned }),
-        }
+        },
       );
       if (res.ok) {
         setUser((prev) => ({ ...prev, phone: cleaned }));
@@ -453,13 +558,12 @@ export default function App() {
       } else {
         showToast("Mobile number update fail ho gaya.", "error");
       }
-    } catch (err) {
+    } catch {
       showToast("Server se connect nahi ho pa raha.", "error");
     }
     setSavingPhone(false);
   };
 
-  // Admin: Save unit edit
   const openEdit = (item) => {
     setEditing(item);
     setFamilyMembersCount(item.numberOfFamilyMembers ?? "");
@@ -467,7 +571,8 @@ export default function App() {
   };
 
   const saveEdit = async () => {
-    const id = activeTab === "houses" ? editing.houseNumber : editing.flatNumber;
+    const id =
+      activeTab === "houses" ? editing.houseNumber : editing.flatNumber;
     try {
       const res = await fetch(
         `${API_URL}/${activeTab}/${encodeURIComponent(id)}`,
@@ -479,7 +584,7 @@ export default function App() {
               familyMembersCount === "" ? null : Number(familyMembersCount),
             occupancyStatus,
           }),
-        }
+        },
       );
       if (res.ok) {
         setEditing(null);
@@ -488,12 +593,11 @@ export default function App() {
       } else {
         showToast("Update fail ho gaya.", "error");
       }
-    } catch (err) {
+    } catch {
       showToast("Server se connect nahi ho pa raha.", "error");
     }
   };
 
-  // Admin: Open assign / re-assign worker modal
   const openAssign = (c) => {
     setAssigning(c);
     setWorkerName(c.assignedWorker?.name || "");
@@ -501,7 +605,6 @@ export default function App() {
     setWorkerRole(c.assignedWorker?.role || "Plumber");
   };
 
-  // Admin: Save worker (always sets status to "Assigned")
   const saveAssign = async () => {
     if (!workerName.trim() || !workerPhone.trim()) {
       showToast("Worker ka naam aur phone number zaroori hai!", "error");
@@ -528,20 +631,20 @@ export default function App() {
       } else {
         showToast("Update fail ho gaya.", "error");
       }
-    } catch (err) {
+    } catch {
       showToast("Server se connect nahi ho pa raha.", "error");
     }
   };
 
-  // Owner: Open Resolve with Feedback modal
   const openResolveModal = (c) => {
     setResolving(c);
     setFeedback("");
+    setFeedbackLimitNotice(false);
   };
 
-  // Owner: Confirm Resolve with mandatory feedback
   const confirmResolve = async () => {
-    if (!feedback.trim()) {
+    const trimmed = clampChars(feedback, FEEDBACK_MAX_CHARS).trim();
+    if (!trimmed) {
       showToast("Kripya apna feedback likhein!", "error");
       return;
     }
@@ -552,23 +655,23 @@ export default function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           status: "Resolved",
-          feedback: feedback.trim(),
+          feedback: trimmed,
         }),
       });
       if (res.ok) {
         setResolving(null);
         setFeedback("");
+        setFeedbackLimitNotice(false);
         await fetchComplaints(user.unitNumber, true);
         showToast("Complaint feedback ke saath resolved ho gayi!");
       } else {
         showToast("Update fail ho gaya.", "error");
       }
-    } catch (err) {
+    } catch {
       showToast("Server se connect nahi ho pa raha.", "error");
     }
   };
 
-  // Owner: Add family member / rental (Aadhaar saved ONLY for Rentals)
   const addFamilyMember = async (e) => {
     e.preventDefault();
     if (!newMember.trim()) return;
@@ -603,7 +706,7 @@ export default function App() {
             numberOfFamilyMembers: updatedList.length,
             ...(isRental && { occupancyStatus: "rented" }),
           }),
-        }
+        },
       );
       if (res.ok) {
         setMyFamily(updatedList);
@@ -618,22 +721,21 @@ export default function App() {
         showToast(
           isRental
             ? `${memberObj.name} add ho gaye — Status 'Rented' update ho gaya!`
-            : `${memberObj.name} (${finalRelation}) add ho gaye!`
+            : `${memberObj.name} (${finalRelation}) add ho gaye!`,
         );
       } else {
         showToast("Database update fail ho gaya.", "error");
       }
-    } catch (err) {
+    } catch {
       showToast("Server se connect nahi ho pa raha.", "error");
     }
     setSavingFamily(false);
   };
 
-  // Owner: Remove family member / rental & revert status if no rentals left
   const removeFamilyMember = async (idx) => {
     const updatedList = myFamily.filter((_, i) => i !== idx);
     const hasAnyRental = updatedList.some(
-      (m) => typeof m !== "string" && m?.relation === "Rental"
+      (m) => typeof m !== "string" && m?.relation === "Rental",
     );
 
     const newOccupancyStatus =
@@ -655,7 +757,7 @@ export default function App() {
               occupancyStatus: newOccupancyStatus,
             }),
           }),
-        }
+        },
       );
       if (res.ok) {
         setMyFamily(updatedList);
@@ -668,16 +770,16 @@ export default function App() {
       } else {
         showToast("Database update fail ho gaya.", "error");
       }
-    } catch (err) {
+    } catch {
       showToast("Server se connect nahi ho pa raha.", "error");
     }
     setSavingFamily(false);
   };
 
-  // Owner: Raise complaint
   const submitComplaint = async (e) => {
     e.preventDefault();
     if (!compTitle.trim()) return;
+
     setSubmittingComp(true);
     try {
       const res = await fetch(`${API_URL}/complaints`, {
@@ -689,25 +791,25 @@ export default function App() {
           ownerPhone: user.phone,
           title: compTitle.trim(),
           category: compCategory,
-          description: compDesc.trim(),
+          description: clampChars(compDesc, COMPLAINT_MAX_CHARS).trim(),
           status: "Pending",
         }),
       });
       if (res.ok) {
         setCompTitle("");
         setCompDesc("");
+        setCompLimitNotice(false);
         fetchComplaints(user.unitNumber, true);
         showToast("Complaint submit ho gayi!");
       } else {
         showToast("Complaint submit nahi ho payi.", "error");
       }
-    } catch (err) {
+    } catch {
       showToast("Server se connect nahi ho pa raha.", "error");
     }
     setSubmittingComp(false);
   };
 
-  // Helper to split members into Family vs Rentals (preserving original index for removal)
   const splitMembers = (list) => {
     const family = [];
     const rentals = [];
@@ -726,18 +828,19 @@ export default function App() {
     return { family, rentals };
   };
 
-  // Owner split lists
   const { family: ownerFamilyList, rentals: ownerRentalsList } =
     splitMembers(myFamily);
 
-  // Complaint counts for Admin summary & sidebar badge
   const pendingCount = complaints.filter(
-    (c) => (c.status || "Pending") === "Pending"
+    (c) => (c.status || "Pending") === "Pending",
   ).length;
-  const assignedCount = complaints.filter((c) => c.status === "Assigned").length;
-  const resolvedCount = complaints.filter((c) => c.status === "Resolved").length;
+  const assignedCount = complaints.filter(
+    (c) => c.status === "Assigned",
+  ).length;
+  const resolvedCount = complaints.filter(
+    (c) => c.status === "Resolved",
+  ).length;
 
-  // Filter & Sort Complaints: Pending (1) -> Assigned (2) -> Resolved (3)
   const filteredAndSortedComplaints = complaints
     .filter((c) => {
       const q = complaintSearch.toLowerCase().trim();
@@ -753,10 +856,8 @@ export default function App() {
       return statusA - statusB;
     });
 
-  // Check if Rental is currently selected in Add Member form
   const isRentalSelected = newRelation === "Other" && otherType === "Rental";
 
-  // Reusable theme classes
   const cardCls = darkMode
     ? "bg-slate-900 border-slate-800 text-slate-100"
     : "bg-white border-slate-200 text-slate-800";
@@ -769,6 +870,8 @@ export default function App() {
 
   // ================= LOGIN PAGE =================
   if (!user) {
+    const isLoginDisabled = isLoggingIn || loginLockedByError;
+
     return (
       <div
         className="min-h-screen w-full flex items-center justify-center p-4 bg-cover bg-center bg-no-repeat relative"
@@ -780,7 +883,6 @@ export default function App() {
           }`}
         />
 
-        {/* Compact Theme Toggle on Login Page */}
         <button
           type="button"
           onClick={() => setDarkMode((d) => !d)}
@@ -823,30 +925,32 @@ export default function App() {
           >
             <button
               type="button"
+              disabled={isLoggingIn}
               onClick={() => switchLoginRole("owner")}
-              className={`flex items-center justify-center gap-2 py-2 rounded-lg text-sm font-medium transition ${
+              className={`flex items-center justify-center gap-2 py-2 rounded-lg text-sm font-medium transition disabled:opacity-50 ${
                 loginRole === "owner"
                   ? darkMode
                     ? "bg-slate-900 text-emerald-400 shadow-sm"
                     : "bg-white text-emerald-700 shadow-sm"
                   : darkMode
-                  ? "text-slate-400"
-                  : "text-slate-600"
+                    ? "text-slate-400"
+                    : "text-slate-600"
               }`}
             >
               <User size={16} /> Owner
             </button>
             <button
               type="button"
+              disabled={isLoggingIn}
               onClick={() => switchLoginRole("admin")}
-              className={`flex items-center justify-center gap-2 py-2 rounded-lg text-sm font-medium transition ${
+              className={`flex items-center justify-center gap-2 py-2 rounded-lg text-sm font-medium transition disabled:opacity-50 ${
                 loginRole === "admin"
                   ? darkMode
                     ? "bg-slate-900 text-emerald-400 shadow-sm"
                     : "bg-white text-emerald-700 shadow-sm"
                   : darkMode
-                  ? "text-slate-400"
-                  : "text-slate-600"
+                    ? "text-slate-400"
+                    : "text-slate-600"
               }`}
             >
               <ShieldCheck size={16} /> Admin
@@ -864,10 +968,15 @@ export default function App() {
               </label>
               <input
                 type="text"
+                disabled={isLoggingIn}
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
+                onChange={(e) => {
+                  setPhone(e.target.value);
+                  setLoginError("");
+                  setLoginLockedByError(false);
+                }}
                 placeholder="Enter registered phone"
-                className={`w-full border rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:ring-2 ${inputCls}`}
+                className={`w-full border rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:ring-2 disabled:opacity-60 ${inputCls}`}
               />
             </div>
 
@@ -881,12 +990,24 @@ export default function App() {
               </label>
               <input
                 type="text"
+                disabled={isLoggingIn}
                 value={otp}
-                onChange={(e) => setOtp(e.target.value)}
+                onChange={(e) => {
+                  setOtp(e.target.value);
+                  setLoginError("");
+                  setLoginLockedByError(false);
+                }}
                 placeholder="Enter 1234"
-                className={`w-full border rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:ring-2 ${inputCls}`}
+                className={`w-full border rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:ring-2 disabled:opacity-60 ${inputCls}`}
               />
             </div>
+
+            {isLoggingIn && loginSlow && (
+              <AnimatedWaitBanner
+                dark={darkMode}
+                text="Server wake ho raha hai, thoda wait karein..."
+              />
+            )}
 
             {loginError && (
               <p
@@ -902,9 +1023,21 @@ export default function App() {
 
             <button
               type="submit"
-              className="w-full bg-emerald-700 hover:bg-emerald-800 text-white font-semibold py-2.5 rounded-lg text-sm transition"
+              disabled={isLoginDisabled}
+              className="w-full bg-emerald-700 hover:bg-emerald-800 disabled:bg-emerald-900/50 disabled:cursor-not-allowed text-white font-semibold py-2.5 rounded-lg text-sm transition flex items-center justify-center gap-2"
             >
-              Login as {loginRole === "admin" ? "Admin" : "Owner"}
+              {isLoggingIn ? (
+                <>
+                  <span>Signing in</span>
+                  <span className="inline-flex gap-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-white animate-bounce [animation-delay:-0.2s]" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-white animate-bounce [animation-delay:-0.1s]" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-white animate-bounce" />
+                  </span>
+                </>
+              ) : (
+                `Login as ${loginRole === "admin" ? "Admin" : "Owner"}`
+              )}
             </button>
           </form>
 
@@ -923,58 +1056,14 @@ export default function App() {
               Testing Credentials:
             </p>
             <p>
-              Admin:{" "}
-              <code
-                className={`px-1 rounded ${
-                  darkMode ? "bg-slate-800 text-emerald-300" : "bg-slate-200/80"
-                }`}
-              >
-                9999999999
-              </code>{" "}
-              | OTP:{" "}
-              <code
-                className={`px-1 rounded ${
-                  darkMode ? "bg-slate-800 text-emerald-300" : "bg-slate-200/80"
-                }`}
-              >
-                1234
-              </code>
+              Admin: <code>9999999999</code> | OTP: <code>1234</code>
             </p>
             <p>
-              Owner (Flat G-12A):{" "}
-              <code
-                className={`px-1 rounded ${
-                  darkMode ? "bg-slate-800 text-emerald-300" : "bg-slate-200/80"
-                }`}
-              >
-                8888888888
-              </code>{" "}
-              | OTP:{" "}
-              <code
-                className={`px-1 rounded ${
-                  darkMode ? "bg-slate-800 text-emerald-300" : "bg-slate-200/80"
-                }`}
-              >
-                1234
-              </code>
+              Owner (Flat G-12A): <code>8888888888</code> | OTP:{" "}
+              <code>1234</code>
             </p>
             <p>
-              Owner (House 46):{" "}
-              <code
-                className={`px-1 rounded ${
-                  darkMode ? "bg-slate-800 text-emerald-300" : "bg-slate-200/80"
-                }`}
-              >
-                7777777777
-              </code>{" "}
-              | OTP:{" "}
-              <code
-                className={`px-1 rounded ${
-                  darkMode ? "bg-slate-800 text-emerald-300" : "bg-slate-200/80"
-                }`}
-              >
-                1234
-              </code>
+              Owner (House 46): <code>7777777777</code> | OTP: <code>1234</code>
             </p>
           </div>
         </div>
@@ -982,7 +1071,6 @@ export default function App() {
     );
   }
 
-  // Filter & Paginate for Admin units (20 per page)
   const filteredUnits = items.filter((item) => {
     const unit = (item.houseNumber || item.flatNumber || "").toLowerCase();
     const owner = (item.ownerName || "").toLowerCase();
@@ -991,27 +1079,27 @@ export default function App() {
     return unit.includes(q) || owner.includes(q) || ph.includes(q);
   });
 
-  const totalPages = Math.max(1, Math.ceil(filteredUnits.length / ITEMS_PER_PAGE));
+  const totalPages = Math.max(
+    1,
+    Math.ceil(filteredUnits.length / ITEMS_PER_PAGE),
+  );
   const safeCurrentPage = Math.min(currentPage, totalPages);
   const startIndex = (safeCurrentPage - 1) * ITEMS_PER_PAGE;
   const paginatedUnits = filteredUnits.slice(
     startIndex,
-    startIndex + ITEMS_PER_PAGE
+    startIndex + ITEMS_PER_PAGE,
   );
 
-  // Admin Modal split lists
   const viewingSplit = viewingFamily
     ? splitMembers(viewingFamily.familyMembers)
     : { family: [], rentals: [] };
 
-  // ================= MAIN DASHBOARD =================
   return (
     <div
       className={`min-h-screen flex flex-col md:flex-row transition-colors ${
         darkMode ? "bg-slate-950 text-slate-100" : "bg-slate-50 text-slate-900"
       }`}
     >
-      {/* Toast Notification */}
       {toast && (
         <div
           className={`fixed bottom-5 right-5 z-50 flex items-center gap-2 px-4 py-3 rounded-xl shadow-lg text-sm font-medium text-white transition ${
@@ -1035,7 +1123,11 @@ export default function App() {
             className="p-2 rounded-lg hover:bg-white/10"
             title={darkMode ? "Switch to Light Mode" : "Switch to Dark Mode"}
           >
-            {darkMode ? <Sun size={18} className="text-amber-300" /> : <Moon size={18} />}
+            {darkMode ? (
+              <Sun size={18} className="text-amber-300" />
+            ) : (
+              <Moon size={18} />
+            )}
           </button>
           <button onClick={() => setMenuOpen(!menuOpen)}>
             {menuOpen ? <X size={24} /> : <Menu size={24} />}
@@ -1048,9 +1140,7 @@ export default function App() {
         className={`${
           menuOpen ? "block" : "hidden"
         } md:flex md:flex-col justify-between w-full md:w-72 md:sticky md:top-0 md:h-screen md:overflow-y-auto text-white p-4 shrink-0 transition-colors ${
-          darkMode
-            ? "bg-slate-900 border-r border-slate-800"
-            : "bg-emerald-800"
+          darkMode ? "bg-slate-900 border-r border-slate-800" : "bg-emerald-800"
         }`}
       >
         <div>
@@ -1069,7 +1159,9 @@ export default function App() {
                     ? "bg-slate-800 hover:bg-slate-700 text-amber-300"
                     : "bg-emerald-900/50 hover:bg-emerald-900 text-emerald-100"
                 }`}
-                title={darkMode ? "Switch to Light Mode" : "Switch to Dark Mode"}
+                title={
+                  darkMode ? "Switch to Light Mode" : "Switch to Dark Mode"
+                }
               >
                 {darkMode ? <Sun size={16} /> : <Moon size={16} />}
               </button>
@@ -1099,8 +1191,8 @@ export default function App() {
                     activeTab === "houses"
                       ? "bg-emerald-600 font-semibold"
                       : darkMode
-                      ? "hover:bg-slate-800 text-slate-300"
-                      : "hover:bg-emerald-700"
+                        ? "hover:bg-slate-800 text-slate-300"
+                        : "hover:bg-emerald-700"
                   }`}
                 >
                   <Home size={18} /> Houses
@@ -1114,8 +1206,8 @@ export default function App() {
                     activeTab === "flats"
                       ? "bg-emerald-600 font-semibold"
                       : darkMode
-                      ? "hover:bg-slate-800 text-slate-300"
-                      : "hover:bg-emerald-700"
+                        ? "hover:bg-slate-800 text-slate-300"
+                        : "hover:bg-emerald-700"
                   }`}
                 >
                   <Building2 size={18} /> Flats
@@ -1129,8 +1221,8 @@ export default function App() {
                     activeTab === "complaints"
                       ? "bg-emerald-600 font-semibold"
                       : darkMode
-                      ? "hover:bg-slate-800 text-slate-300"
-                      : "hover:bg-emerald-700"
+                        ? "hover:bg-slate-800 text-slate-300"
+                        : "hover:bg-emerald-700"
                   }`}
                 >
                   <span className="flex items-center gap-3">
@@ -1154,8 +1246,8 @@ export default function App() {
                     activeTab === "my-family"
                       ? "bg-emerald-600 font-semibold"
                       : darkMode
-                      ? "hover:bg-slate-800 text-slate-300"
-                      : "hover:bg-emerald-700"
+                        ? "hover:bg-slate-800 text-slate-300"
+                        : "hover:bg-emerald-700"
                   }`}
                 >
                   <Users size={18} /> My Unit & Family
@@ -1169,8 +1261,8 @@ export default function App() {
                     activeTab === "my-complaints"
                       ? "bg-emerald-600 font-semibold"
                       : darkMode
-                      ? "hover:bg-slate-800 text-slate-300"
-                      : "hover:bg-emerald-700"
+                        ? "hover:bg-slate-800 text-slate-300"
+                        : "hover:bg-emerald-700"
                   }`}
                 >
                   <AlertCircle size={18} /> My Complaints
@@ -1184,8 +1276,8 @@ export default function App() {
                     activeTab === "account-settings"
                       ? "bg-emerald-600 font-semibold"
                       : darkMode
-                      ? "hover:bg-slate-800 text-slate-300"
-                      : "hover:bg-emerald-700"
+                        ? "hover:bg-slate-800 text-slate-300"
+                        : "hover:bg-emerald-700"
                   }`}
                 >
                   <ShieldCheck size={18} /> Account Settings
@@ -1222,18 +1314,37 @@ export default function App() {
                     Dwarkesh Grand • Admin Registry
                   </p>
                 </div>
-                <div className="relative w-full sm:w-72">
-                  <Search
-                    size={18}
-                    className="absolute left-3 top-2.5 text-slate-400"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Search unit, name, or phone..."
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    className={`w-full pl-10 pr-4 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 ${inputCls}`}
-                  />
+                <div className="flex items-center gap-2 w-full sm:w-auto">
+                  <div className="relative flex-1 sm:w-72">
+                    <Search
+                      size={18}
+                      className="absolute left-3 top-2.5 text-slate-400"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Search unit, name, or phone..."
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      className={`w-full pl-10 pr-4 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 ${inputCls}`}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAdminManualRefresh}
+                    disabled={refreshingAdmin}
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 border rounded-lg text-sm font-medium shrink-0 disabled:opacity-50 ${
+                      darkMode
+                        ? "bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800"
+                        : "bg-white border-slate-300 text-slate-700 hover:bg-slate-50"
+                    }`}
+                    title="Refresh now"
+                  >
+                    <RefreshCw
+                      size={15}
+                      className={refreshingAdmin ? "animate-spin" : ""}
+                    />
+                    <span className="hidden sm:inline">Refresh</span>
+                  </button>
                 </div>
               </div>
 
@@ -1265,7 +1376,7 @@ export default function App() {
                       <tbody className={`divide-y ${dividerCls}`}>
                         {paginatedUnits.map((item) => {
                           const { family, rentals } = splitMembers(
-                            item.familyMembers
+                            item.familyMembers,
                           );
                           return (
                             <tr
@@ -1297,12 +1408,12 @@ export default function App() {
                                         ? "bg-red-950/60 text-red-300 border-red-800"
                                         : "bg-red-50 text-red-700 border-red-200"
                                       : item.occupancyStatus === "rented"
-                                      ? darkMode
-                                        ? "bg-slate-800 text-slate-400 border-slate-700"
-                                        : "bg-slate-50 text-slate-400 border-slate-200"
-                                      : darkMode
-                                      ? "bg-emerald-950/60 text-emerald-300 border-emerald-800"
-                                      : "bg-emerald-50 text-emerald-800 border-emerald-200"
+                                        ? darkMode
+                                          ? "bg-slate-800 text-slate-400 border-slate-700"
+                                          : "bg-slate-50 text-slate-400 border-slate-200"
+                                        : darkMode
+                                          ? "bg-emerald-950/60 text-emerald-300 border-emerald-800"
+                                          : "bg-emerald-50 text-emerald-800 border-emerald-200"
                                   }`}
                                 >
                                   {family.length}
@@ -1316,12 +1427,12 @@ export default function App() {
                                         ? "bg-red-950/60 text-red-300 border-red-800"
                                         : "bg-red-50 text-red-700 border-red-200"
                                       : item.occupancyStatus === "rented"
-                                      ? darkMode
-                                        ? "bg-emerald-950/60 text-emerald-300 border-emerald-800"
-                                        : "bg-emerald-50 text-emerald-800 border-emerald-200"
-                                      : darkMode
-                                      ? "bg-slate-800 text-slate-400 border-slate-700"
-                                      : "bg-slate-50 text-slate-400 border-slate-200"
+                                        ? darkMode
+                                          ? "bg-emerald-950/60 text-emerald-300 border-emerald-800"
+                                          : "bg-emerald-50 text-emerald-800 border-emerald-200"
+                                        : darkMode
+                                          ? "bg-slate-800 text-slate-400 border-slate-700"
+                                          : "bg-slate-50 text-slate-400 border-slate-200"
                                   }`}
                                 >
                                   {rentals.length}
@@ -1330,7 +1441,7 @@ export default function App() {
                               <td className="px-4 py-3">
                                 <span
                                   className={`inline-flex items-center border text-xs font-semibold px-2.5 py-0.5 rounded-full ${occupancyBadgeClass(
-                                    item.occupancyStatus
+                                    item.occupancyStatus,
                                   )}`}
                                 >
                                   {formatOccupancy(item.occupancyStatus)}
@@ -1365,7 +1476,6 @@ export default function App() {
                     </table>
                   </div>
 
-                  {/* Pagination Bar (20 items per page) */}
                   <div className="flex flex-col sm:flex-row items-center justify-between gap-3 mt-4 px-1">
                     <p className={`text-xs ${subTextCls}`}>
                       Showing{" "}
@@ -1376,14 +1486,14 @@ export default function App() {
                       <span className="font-semibold">
                         {Math.min(
                           startIndex + ITEMS_PER_PAGE,
-                          filteredUnits.length
+                          filteredUnits.length,
                         )}
                       </span>{" "}
                       of{" "}
                       <span className="font-semibold">
                         {filteredUnits.length}
                       </span>{" "}
-                      {activeTab} • Auto-refreshes every 10s
+                      {activeTab} • Auto-refreshes every 45s
                     </p>
 
                     <div className="flex items-center gap-2">
@@ -1434,21 +1544,40 @@ export default function App() {
                   Complaints ({filteredAndSortedComplaints.length})
                 </h2>
                 <p className={`text-xs ${subTextCls}`}>
-                  Auto-refreshes every 10 seconds
+                  Auto-refreshes every 45 seconds
                 </p>
               </div>
-              <div className="relative w-full sm:w-72">
-                <Search
-                  size={18}
-                  className="absolute left-3 top-2.5 text-slate-400"
-                />
-                <input
-                  type="text"
-                  placeholder="Search by unit or owner name..."
-                  value={complaintSearch}
-                  onChange={(e) => setComplaintSearch(e.target.value)}
-                  className={`w-full pl-10 pr-4 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 ${inputCls}`}
-                />
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                <div className="relative flex-1 sm:w-72">
+                  <Search
+                    size={18}
+                    className="absolute left-3 top-2.5 text-slate-400"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Search by unit or owner name..."
+                    value={complaintSearch}
+                    onChange={(e) => setComplaintSearch(e.target.value)}
+                    className={`w-full pl-10 pr-4 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 ${inputCls}`}
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAdminManualRefresh}
+                  disabled={refreshingAdmin}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 border rounded-lg text-sm font-medium shrink-0 disabled:opacity-50 ${
+                    darkMode
+                      ? "bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800"
+                      : "bg-white border-slate-300 text-slate-700 hover:bg-slate-50"
+                  }`}
+                  title="Refresh now"
+                >
+                  <RefreshCw
+                    size={15}
+                    className={refreshingAdmin ? "animate-spin" : ""}
+                  />
+                  <span className="hidden sm:inline">Refresh</span>
+                </button>
               </div>
             </div>
 
@@ -1543,7 +1672,7 @@ export default function App() {
                           </span>
                           <span
                             className={`text-xs font-semibold px-2.5 py-0.5 rounded-full border ${statusBadge(
-                              status
+                              status,
                             )}`}
                           >
                             {status}
@@ -1647,7 +1776,7 @@ export default function App() {
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mt-4">
                 <div
                   className={`border rounded-xl p-4 ${occupancyBadgeClass(
-                    user.occupancyStatus || "owner_residing"
+                    user.occupancyStatus || "owner_residing",
                   )}`}
                 >
                   <p className="text-xs font-medium opacity-80">
@@ -1701,7 +1830,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* Add Member Form */}
             <div className={`rounded-xl border p-5 ${cardCls}`}>
               <h3 className={`text-base font-bold mb-3 ${headingCls}`}>
                 Add Family Member / Rental
@@ -1765,7 +1893,6 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* Aadhaar Upload Field — Sirf Rentals ke liye */}
                 {isRentalSelected && (
                   <div
                     className={`p-3 rounded-lg border flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
@@ -1785,10 +1912,11 @@ export default function App() {
                             darkMode ? "text-blue-300" : "text-blue-900"
                           }`}
                         >
-                          Upload Tenant Aadhaar Card (Optional for now)
+                          Upload Tenant ID Card (Optional for now)
                         </p>
                         <p className={subTextCls}>
-                          JPG, PNG ya PDF (Max 2MB) — Admin members view mein dekh sakega
+                          JPG, PNG ya PDF (Max 2MB) — Admin members view mein
+                          dekh sakega
                         </p>
                       </div>
                     </div>
@@ -1802,8 +1930,6 @@ export default function App() {
                           accept="image/*,.pdf"
                           onChange={handleAadhaarUpload}
                           className="hidden"
-                          // Baad mein mandatory karne ke liye neeche wali line uncomment karein:
-                          // required
                         />
                       </label>
                       {rentalAadhaarName && (
@@ -1820,10 +1946,10 @@ export default function App() {
               </form>
             </div>
 
-            {/* Separate Lists: Family Members (Left) & Rentals (Right) */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-              {/* Family List */}
-              <div className={`rounded-xl border divide-y ${cardCls} ${dividerCls}`}>
+              <div
+                className={`rounded-xl border divide-y ${cardCls} ${dividerCls}`}
+              >
                 <div
                   className={`px-4 py-3 text-xs font-semibold flex items-center justify-between rounded-t-xl ${
                     darkMode
@@ -1887,7 +2013,6 @@ export default function App() {
                 )}
               </div>
 
-              {/* Rentals / Tenants List */}
               <div
                 className={`rounded-xl border divide-y ${
                   darkMode
@@ -1917,7 +2042,8 @@ export default function App() {
                         ? member
                         : member?.name || "Unnamed";
                     const hasAadhaar =
-                      typeof member !== "string" && Boolean(member?.aadhaarCard);
+                      typeof member !== "string" &&
+                      Boolean(member?.aadhaarCard);
 
                     return (
                       <div
@@ -1945,7 +2071,7 @@ export default function App() {
                                   name,
                                   data: member.aadhaarCard,
                                   fileName:
-                                    member.aadhaarFileName || "Aadhaar Card",
+                                    member.aadhaarFileName || "ID Document",
                                 })
                               }
                               className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full border ${
@@ -1954,7 +2080,7 @@ export default function App() {
                                   : "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100"
                               }`}
                             >
-                              <FileText size={11} /> Aadhaar
+                              <FileText size={11} /> Document
                             </button>
                           )}
                         </div>
@@ -1997,6 +2123,7 @@ export default function App() {
                     value={compTitle}
                     onChange={(e) => setCompTitle(e.target.value)}
                     placeholder="Issue title (e.g. Water leakage)"
+                    spellCheck={false}
                     className={`border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 ${inputCls}`}
                     required
                   />
@@ -2012,13 +2139,69 @@ export default function App() {
                     <option>Other</option>
                   </select>
                 </div>
-                <textarea
-                  rows={2}
-                  value={compDesc}
-                  onChange={(e) => setCompDesc(e.target.value)}
-                  placeholder="Extra details (optional)..."
-                  className={`w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 ${inputCls}`}
-                />
+
+                <div className="space-y-1">
+                  <textarea
+                    ref={compDescRef}
+                    rows={2}
+                    maxLength={COMPLAINT_MAX_CHARS}
+                    value={compDesc}
+                    spellCheck={false}
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    onPaste={(e) => {
+                      e.preventDefault();
+                      const pasted = e.clipboardData?.getData("text") || "";
+                      const el = e.currentTarget;
+                      const start = el.selectionStart ?? compDesc.length;
+                      const end = el.selectionEnd ?? compDesc.length;
+                      const combined =
+                        compDesc.slice(0, start) + pasted + compDesc.slice(end);
+                      const capped = clampChars(combined, COMPLAINT_MAX_CHARS);
+                      setCompDesc(capped);
+                      setCompLimitNotice(combined.length > COMPLAINT_MAX_CHARS);
+                    }}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      const capped = clampChars(raw, COMPLAINT_MAX_CHARS);
+                      setCompDesc(capped);
+                      setCompLimitNotice(raw.length > COMPLAINT_MAX_CHARS);
+                    }}
+                    placeholder="Extra details (max 200 characters)..."
+                    style={{
+                      overflow: "hidden",
+                      resize: "none",
+                      minHeight: "64px",
+                    }}
+                    className={`w-full border rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:ring-2 ${inputCls}`}
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`text-[11px] font-medium ${
+                        compLimitNotice
+                          ? darkMode
+                            ? "text-amber-400"
+                            : "text-amber-700"
+                          : "invisible"
+                      }`}
+                    >
+                      Complaint {COMPLAINT_MAX_CHARS} characters mein hi
+                      likhein.
+                    </span>
+                    <span
+                      className={`text-[11px] ${
+                        compDesc.length >= COMPLAINT_MAX_CHARS
+                          ? darkMode
+                            ? "text-amber-400 font-semibold"
+                            : "text-amber-700 font-semibold"
+                          : subTextCls
+                      }`}
+                    >
+                      {compDesc.length}/{COMPLAINT_MAX_CHARS}
+                    </span>
+                  </div>
+                </div>
+
                 <button
                   type="submit"
                   disabled={submittingComp}
@@ -2035,13 +2218,15 @@ export default function App() {
                   My Complaint Status
                 </h3>
                 <span className={`text-xs ${subTextCls}`}>
-                  Auto-updates every 10 sec
+                  Auto-updates every 20 sec
                 </span>
               </div>
               {loading ? (
                 <p className={subTextCls}>Loading...</p>
               ) : complaints.length === 0 ? (
-                <p className={`text-sm p-4 rounded-xl border ${cardCls} ${subTextCls}`}>
+                <p
+                  className={`text-sm p-4 rounded-xl border ${cardCls} ${subTextCls}`}
+                >
                   No complaints raised yet.
                 </p>
               ) : (
@@ -2070,7 +2255,7 @@ export default function App() {
                           ) : (
                             <span
                               className={`text-xs font-semibold px-2.5 py-0.5 rounded-full border ${statusBadge(
-                                status
+                                status,
                               )}`}
                             >
                               {status}
@@ -2097,8 +2282,11 @@ export default function App() {
                               >
                                 Assigned Worker
                               </p>
-                              <p className={`text-sm font-medium ${headingCls}`}>
-                                {c.assignedWorker.name} ({c.assignedWorker.role})
+                              <p
+                                className={`text-sm font-medium ${headingCls}`}
+                              >
+                                {c.assignedWorker.name} ({c.assignedWorker.role}
+                                )
                               </p>
                             </div>
                             <div className="flex items-center gap-2">
@@ -2156,81 +2344,92 @@ export default function App() {
           </div>
         )}
 
-        {/* ===== OWNER: ACCOUNT SETTINGS (Mobile Number + Future M-PIN Reset) ===== */}
+        {/* ===== OWNER: ACCOUNT SETTINGS ===== */}
         {user.role === "owner" && activeTab === "account-settings" && (
-          <div className="w-full max-w-2xl space-y-6">
-            <div>
-              <h2 className={`text-2xl font-bold ${headingCls}`}>
-                Account Settings
-              </h2>
-              <p className={`text-sm ${subTextCls}`}>
-                Dwarkesh Grand • Unit {user.unitNumber} • Security & Profile
-              </p>
-            </div>
-
-            {/* Update Mobile Number Card */}
-            <div className={`rounded-xl border p-5 space-y-4 ${cardCls}`}>
+          <div className="w-full max-w-5xl space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
-                <h3 className={`text-base font-bold ${headingCls}`}>
-                  Update Mobile Number
-                </h3>
-                <p className={`text-xs ${subTextCls}`}>
-                  Current registered number:{" "}
-                  <span className="font-semibold">{user.phone}</span>
-                </p>
-              </div>
-              <form
-                onSubmit={handleUpdatePhone}
-                className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
-              >
-                <div className="relative flex-1">
-                  <Phone
-                    size={15}
-                    className="absolute left-3 top-2.5 text-slate-400"
-                  />
-                  <input
-                    type="text"
-                    maxLength={10}
-                    value={editPhone}
-                    onChange={(e) =>
-                      setEditPhone(e.target.value.replace(/\D/g, ""))
-                    }
-                    placeholder="Enter 10-digit mobile number"
-                    className={`w-full pl-9 pr-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 ${inputCls}`}
-                    required
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={savingPhone || editPhone === user.phone}
-                  className="bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white px-5 py-2 rounded-lg text-sm font-medium shrink-0"
-                >
-                  {savingPhone ? "Saving..." : "Update Number"}
-                </button>
-              </form>
-            </div>
-
-            {/* Future M-PIN Reset Placeholder */}
-            <div
-              className={`rounded-xl border p-5 flex items-center justify-between gap-4 ${cardCls}`}
-            >
-              <div>
-                <h3 className={`text-base font-bold ${headingCls}`}>
-                  Reset M-PIN
-                </h3>
-                <p className={`text-xs ${subTextCls}`}>
-                  Apna login M-PIN yahan se reset kar payenge (Coming soon)
+                <h2 className={`text-2xl font-bold ${headingCls}`}>
+                  Account Settings
+                </h2>
+                <p className={`text-sm ${subTextCls}`}>
+                  Dwarkesh Grand • Unit {user.unitNumber} • Security & Profile
                 </p>
               </div>
               <span
-                className={`text-xs font-semibold px-3 py-1 rounded-full border shrink-0 ${
+                className={`text-xs font-semibold px-3 py-1.5 rounded-full border self-start sm:self-auto ${
                   darkMode
-                    ? "bg-slate-800 text-slate-400 border-slate-700"
-                    : "bg-slate-100 text-slate-600 border-slate-200"
+                    ? "bg-emerald-950/60 text-emerald-300 border-emerald-800"
+                    : "bg-emerald-50 text-emerald-800 border-emerald-200"
                 }`}
               >
-                Soon
+                Active Phone: {user.phone}
               </span>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+              <div className={`rounded-xl border p-5 space-y-4 ${cardCls}`}>
+                <div>
+                  <h3 className={`text-base font-bold ${headingCls}`}>
+                    Update Mobile Number
+                  </h3>
+                  <p className={`text-xs ${subTextCls}`}>
+                    Current registered number:{" "}
+                    <span className="font-semibold">{user.phone}</span>
+                  </p>
+                </div>
+                <form
+                  onSubmit={handleUpdatePhone}
+                  className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
+                >
+                  <div className="relative flex-1">
+                    <Phone
+                      size={15}
+                      className="absolute left-3 top-2.5 text-slate-400"
+                    />
+                    <input
+                      type="text"
+                      maxLength={10}
+                      value={editPhone}
+                      onChange={(e) =>
+                        setEditPhone(e.target.value.replace(/\D/g, ""))
+                      }
+                      placeholder="Enter 10-digit mobile number"
+                      className={`w-full pl-9 pr-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 ${inputCls}`}
+                      required
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={savingPhone || editPhone === user.phone}
+                    className="bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white px-5 py-2 rounded-lg text-sm font-medium shrink-0"
+                  >
+                    {savingPhone ? "Saving..." : "Update Number"}
+                  </button>
+                </form>
+              </div>
+
+              <div
+                className={`rounded-xl border p-5 flex items-center justify-between gap-4 ${cardCls}`}
+              >
+                <div>
+                  <h3 className={`text-base font-bold ${headingCls}`}>
+                    Reset M-PIN
+                  </h3>
+                  <p className={`text-xs ${subTextCls}`}>
+                    Apna login M-PIN yahan se reset kar payenge (Coming soon)
+                  </p>
+                </div>
+                <span
+                  className={`text-xs font-semibold px-3 py-1 rounded-full border shrink-0 ${
+                    darkMode
+                      ? "bg-slate-800 text-slate-400 border-slate-700"
+                      : "bg-slate-100 text-slate-600 border-slate-200"
+                  }`}
+                >
+                  Soon
+                </span>
+              </div>
             </div>
           </div>
         )}
@@ -2255,10 +2454,9 @@ export default function App() {
               </button>
             </div>
 
-            {/* Occupancy Status Banner */}
             <div
               className={`border rounded-lg px-3 py-2 mb-4 text-xs flex items-center justify-between ${occupancyBadgeClass(
-                viewingFamily.occupancyStatus
+                viewingFamily.occupancyStatus,
               )}`}
             >
               <span className="font-bold">
@@ -2268,7 +2466,6 @@ export default function App() {
             </div>
 
             <div className="space-y-4 max-h-80 overflow-y-auto pr-1">
-              {/* Family Members Section */}
               <div>
                 <div
                   className={`text-xs font-semibold px-3 py-1.5 rounded-t-lg border flex items-center justify-between ${
@@ -2319,7 +2516,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Rentals / Tenants Section (with View Aadhaar Button) */}
               <div>
                 <div
                   className={`text-xs font-semibold px-3 py-1.5 rounded-t-lg border flex items-center justify-between ${
@@ -2380,16 +2576,16 @@ export default function App() {
                                   name,
                                   data: member.aadhaarCard,
                                   fileName:
-                                    member.aadhaarFileName || "Aadhaar Card",
+                                    member.aadhaarFileName || "ID Document",
                                 })
                               }
                               className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white shrink-0"
                             >
-                              <Eye size={13} /> View Aadhaar
+                              <Eye size={13} /> View Document
                             </button>
                           ) : (
                             <span className={`text-[11px] ${subTextCls}`}>
-                              No Aadhaar
+                              No Document
                             </span>
                           )}
                         </div>
@@ -2412,7 +2608,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Aadhaar Preview Modal (Admin & Owner) */}
+      {/* Document Preview Modal */}
       {viewingAadhaar && (
         <div className="fixed inset-0 bg-black/75 flex items-center justify-center p-4 z-50">
           <div
@@ -2421,7 +2617,7 @@ export default function App() {
             <div className="flex items-center justify-between mb-3">
               <div>
                 <h3 className={`font-bold text-base ${headingCls}`}>
-                  Aadhaar Card — {viewingAadhaar.name}
+                  Tenant Document — {viewingAadhaar.name}
                 </h3>
                 <p className={`text-xs ${subTextCls}`}>
                   {viewingAadhaar.fileName}
@@ -2445,13 +2641,13 @@ export default function App() {
               {viewingAadhaar.data.startsWith("data:application/pdf") ? (
                 <iframe
                   src={viewingAadhaar.data}
-                  title="Aadhaar PDF"
+                  title="Tenant PDF"
                   className="w-full h-[60vh]"
                 />
               ) : (
                 <img
                   src={viewingAadhaar.data}
-                  alt={`Aadhaar of ${viewingAadhaar.name}`}
+                  alt={`Document of ${viewingAadhaar.name}`}
                   className="max-h-[60vh] w-auto object-contain"
                 />
               )}
@@ -2460,7 +2656,7 @@ export default function App() {
             <div className="flex justify-end gap-2 mt-4">
               <a
                 href={viewingAadhaar.data}
-                download={viewingAadhaar.fileName || "aadhaar_card"}
+                download={viewingAadhaar.fileName || "tenant_document"}
                 className={`px-4 py-2 text-sm rounded-lg border font-medium ${
                   darkMode
                     ? "border-slate-700 text-slate-200 hover:bg-slate-800"
@@ -2608,15 +2804,62 @@ export default function App() {
             </h3>
             <p className={`text-xs mb-3 ${subTextCls}`}>{resolving.title}</p>
             <label className="block text-sm font-medium mb-1">
-              Feedback (required)
+              Feedback (required, max 50 chars)
             </label>
             <textarea
+              ref={feedbackRef}
               rows={3}
+              maxLength={FEEDBACK_MAX_CHARS}
               value={feedback}
-              onChange={(e) => setFeedback(e.target.value)}
-              placeholder="Kaam kaisa hua? Apna feedback likhein..."
-              className={`w-full border rounded-lg px-3 py-2 mb-4 text-sm focus:outline-none focus:ring-2 ${inputCls}`}
+              spellCheck={false}
+              autoCorrect="off"
+              autoCapitalize="off"
+              onPaste={(e) => {
+                e.preventDefault();
+                const pasted = e.clipboardData?.getData("text") || "";
+                const el = e.currentTarget;
+                const start = el.selectionStart ?? feedback.length;
+                const end = el.selectionEnd ?? feedback.length;
+                const combined =
+                  feedback.slice(0, start) + pasted + feedback.slice(end);
+                const capped = clampChars(combined, FEEDBACK_MAX_CHARS);
+                setFeedback(capped);
+                setFeedbackLimitNotice(combined.length > FEEDBACK_MAX_CHARS);
+              }}
+              onChange={(e) => {
+                const raw = e.target.value;
+                const capped = clampChars(raw, FEEDBACK_MAX_CHARS);
+                setFeedback(capped);
+                setFeedbackLimitNotice(raw.length > FEEDBACK_MAX_CHARS);
+              }}
+              placeholder="Kaam kaisa hua? (max 50 chars)"
+              style={{ overflow: "hidden", resize: "none", minHeight: "84px" }}
+              className={`w-full border rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:ring-2 ${inputCls}`}
             />
+            <div className="flex items-center justify-between gap-2 mt-1 mb-3">
+              <span
+                className={`text-[11px] font-medium ${
+                  feedbackLimitNotice
+                    ? darkMode
+                      ? "text-amber-400"
+                      : "text-amber-700"
+                    : "invisible"
+                }`}
+              >
+                Feedback {FEEDBACK_MAX_CHARS} characters mein hi likhein.
+              </span>
+              <span
+                className={`text-[11px] ${
+                  feedback.length >= FEEDBACK_MAX_CHARS
+                    ? darkMode
+                      ? "text-amber-400 font-semibold"
+                      : "text-amber-700 font-semibold"
+                    : subTextCls
+                }`}
+              >
+                {feedback.length}/{FEEDBACK_MAX_CHARS}
+              </span>
+            </div>
             <div className="flex justify-end gap-2">
               <button
                 onClick={() => setResolving(null)}
