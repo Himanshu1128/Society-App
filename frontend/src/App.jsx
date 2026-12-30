@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 
 // Local test ke liye localhost; Vercel push se pehle Render URL wapas set karein
-const API_URL = "http://localhost:5000/api";
+const API_URL = "https://society-app-mv1b.onrender.com/api";
 const ITEMS_PER_PAGE = 20;
 const COMPLAINT_MAX_CHARS = 200;
 const FEEDBACK_MAX_CHARS = 50;
